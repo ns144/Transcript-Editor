@@ -7,6 +7,15 @@ export function fmt(s) {
   return h ? `${h}:${m}:${sec}` : `${m}:${sec}`;
 }
 
+// Premiere Pro timecode format: HH:MM:SS (zero-padded hours)
+export function fmtPremiere(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const h = String(Math.floor(s / 3600)).padStart(2, "0");
+  const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const sec = String(s % 60).padStart(2, "0");
+  return `${h}:${m}:${sec}`;
+}
+
 // Validate + normalise an uploaded transcript JSON.
 // Segment id === array index (sorted by start), so ids stay stable.
 export function parseTranscript(data) {

@@ -10,7 +10,7 @@ import {
 } from "@dnd-kit/sortable";
 import { db, storage } from "../firebase";
 import { useAuth } from "../auth";
-import { fmt, buildRanges } from "../lib/util";
+import { fmt, fmtPremiere, buildRanges } from "../lib/util";
 import { usePreview } from "../lib/usePreview";
 import useEditLock from "../lib/useEditLock";
 import SegmentRow from "../components/SegmentRow";
@@ -271,7 +271,12 @@ export default function Editor() {
     const data = {
       source: proj.videoName,
       totalDuration: ranges.reduce((a, r) => a + r.end - r.start, 0),
-      ranges: ranges.map((r) => ({ start: r.start, end: r.end })),
+      ranges: ranges.map((r) => ({
+        start: fmtPremiere(r.start),
+        end: fmtPremiere(r.end),
+        startSeconds: r.start,
+        endSeconds: r.end,
+      })),
       segmentOrder: renderOrder,
     };
     const a = document.createElement("a");
