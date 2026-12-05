@@ -1,0 +1,110 @@
+rules_version = '2';
+// ---------------------------------------------------------------------------
+// Access model
+//
+//   ownerId     who created the project (their Firebase Auth uid)
+//   sharedWith  lower-cased email addresses that may open the project
+//   lock        a single "edit lock" document per project, so that only one
+//               person can change a project at a time
+//
+// Sharing is referenced by email address, never by uid: the caller's verified
+// email comes from request.auth.token.email, which the client cannot forge.
+// The dashboard queries `sharedWith` with array-contains, which is why it is
+// stored as an array of plain strings (emails contain dots, so they must not
+// be used as map keys or document ids).
+// ---------------------------------------------------------------------------
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /projects/{pid} {
+      function signedIn() { return request.auth != null; }
+
+      // Caller's verified email, lower-cased. null when there is none.
+      function myEmail() {
+        return signedIn() && request.auth.token.email != null
+          ? request.auth.token.email.lower()
+          : null;
+      }
+
+      function isOwner(p) { return p.ownerId == request.auth.uid; }
+
+      // Projects created before sharing existed have no `sharedWith` field,
+      // and reading a field that is not there is a rule *error* (reported to
+      // the client as "Missing or insufficient permissions"), not a false.
+      // `get(key, default)` makes an absent field simply mean "not shared".
+      function isShared(p) {
+        return myEmail() != null && myEmail() in p.get("sharedWith", []);
+      }
+
+      function canAccess(p) { return signedIn() && (isOwner(p) || isShared(p)); }
+
+      // --- edit lock -----------------------------------------------------
+      // Stored in its own document so rules can test it with exists(): a lock
+      // that is absent, held by the caller, or past its expiry is free.
+      // The holder refreshes `expiresAt` from a heartbeat while the tab is
+      // open; a crashed or closed tab therefore frees the project again.
+      function lockPath() {
+        return /databases/$(database)/documents/projects/$(pid)/lock/state;
+      }
+
+      // exists() must come first: get() on a document that is NOT there is a
+      // rule *error* (the client sees "Missing or insufficient permissions"),
+      // not a false — and the normal case is that no lock document exists yet.
+      // get(key, …) rather than dot-access for the same reason: a lock document
+      // that somehow lacks uid or expiresAt must not error either. A malformed
+      // lock counts as not held, so it can always be taken over and overwritten.
+      function lockFree() {
+        let p = lockPath();
+        return !exists(p)
+          || get(p).data.get("uid", null) == null
+          || get(p).data.get("uid", null) == request.auth.uid
+          || get(p).data.get("expiresAt", null) == null
+          || request.time > get(p).data.get("expiresAt", null);
+      }
+
+      function project() { return get(/databases/$(database)/documents/projects/$(pid)); }
+
+      // Each kind of write gets its own whitelist of fields, so nothing else —
+      // above all `ownerId` and `sharedWith` — can ever be rewritten by an
+      // update. An unchanged write touches no keys, which both accept.
+      function settingsOnly() {
+        return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['sharedWith', 'name', 'thumbPath', 'status']);
+      }
+
+      function editOnly() {
+        return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['edit', 'disabled', 'keptCount', 'updatedAt']);
+      }
+
+      allow create: if signedIn()
+                    && request.resource.data.ownerId == request.auth.uid;
+
+      allow get, list: if canAccess(resource.data);
+
+      // Two kinds of write, and they never overlap:
+      //   - project settings: the owner's, at any time, even while somebody
+      //     else holds the lock;
+      //   - the edit itself: anybody with access, but only when the lock is
+      //     free, so two people can never change a transcript at once.
+      allow update: if canAccess(resource.data) && (
+        (isOwner(resource.data) && settingsOnly())
+        || (editOnly() && lockFree())
+      );
+
+      allow delete: if isOwner(resource.data);
+
+      match /transcript/{docId} {
+        allow read: if canAccess(project().data);
+        allow write: if canAccess(project().data) && lockFree();
+      }
+
+      match /lock/{lockId} {
+        // Acquire (create), heartbeat (update) and release (delete) are only
+        // possible while the lock is free or already held by the caller.
+        allow read: if canAccess(project().data);
+        allow create, update, delete: if canAccess(project().data) && lockFree();
+      }
+    }
+  }
+}
