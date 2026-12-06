@@ -74,7 +74,7 @@ service cloud.firestore {
 
       function editOnly() {
         return request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['edit', 'disabled', 'keptCount', 'updatedAt']);
+          .hasOnly(['edit', 'disabled', 'keptCount', 'groups', 'updatedAt']);
       }
 
       allow create: if signedIn()

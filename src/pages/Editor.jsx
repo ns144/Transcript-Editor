@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { doc, getDoc, updateDoc, serverTimestamp } from "firebase/firestore";
 import { ref, getDownloadURL } from "firebase/storage";
@@ -6,18 +6,29 @@ import {
   DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors,
 } from "@dnd-kit/core";
 import {
-  SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinates, arrayMove,
+  SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 import { db, storage } from "../firebase";
 import { useAuth } from "../auth";
 import { fmt, fmtPremiere, buildRanges } from "../lib/util";
+import { dedupeIds } from "../lib/dedupe";
+import {
+  GROUP_SHADES, normalizeGroups, segmentGroupMap, contiguousSelection, moveBlock,
+  mergeIntoGroup, createGroup, renameGroup, recolorGroup, dissolveGroup, releaseSegments,
+} from "../lib/groups";
 import { usePreview } from "../lib/usePreview";
 import useEditLock from "../lib/useEditLock";
 import SegmentRow from "../components/SegmentRow";
+import GroupHeader from "../components/GroupHeader";
 import Icon from "../components/Icon";
 import ThemeToggle from "../components/ThemeToggle";
 
 const PAGE_SIZE = 100;
+// A group header is dragged and dropped under its own id rather than any
+// segment's, which is how a drag knows it is carrying a whole group.
+const GROUP_PREFIX = "group:";
+// How long a drag has to rest on a collapsed group's header before it opens.
+const EXPAND_DELAY_MS = 1000;
 
 export default function Editor() {
   const { id } = useParams();
@@ -28,6 +39,7 @@ export default function Editor() {
   const videoRef = useRef(null);
   const savedRef = useRef(null); // last order known to be in Firestore
   const savedDisabledRef = useRef(null); // last disabled set known to be in Firestore
+  const savedGroupsRef = useRef(null); // last group list known to be in Firestore
 
   // Publish the header bar's height as --bar-h so the sticky player can sit
   // below it. The bar's height changes when buttons appear/wrap, so track it
@@ -50,6 +62,10 @@ export default function Editor() {
   const [speakerNames, setSpeakerNames] = useState({});
   const [videoUrl, setVideoUrl] = useState("");
   const [order, setOrder] = useState([]);
+  // Groups are saved with the project; which ones are collapsed is not — like
+  // showDeleted, it is a view preference that resets with the page.
+  const [groups, setGroups] = useState([]);
+  const [collapsed, setCollapsed] = useState(new Set());
   const [history, setHistory] = useState([]);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
@@ -71,11 +87,17 @@ export default function Editor() {
         const url = await getDownloadURL(ref(storage, p.videoPath));
         if (!alive) return;
         const valid = new Set(t.segments.map((s) => s.id));
-        const initial = (p.edit ?? t.segments.map((s) => s.id)).filter((x) => valid.has(x));
+        // Defensive: a drag bug in an earlier version could store duplicate
+        // ids in `edit`/`disabled`. Collapse them here (keeping the first) so
+        // the UI never renders two rows with the same React key.
+        const initial = dedupeIds((p.edit ?? t.segments.map((s) => s.id)).filter((x) => valid.has(x)));
         savedRef.current = initial;
-        const savedDisabled = new Set((p.disabled ?? []).filter((x) => valid.has(x)));
+        const savedDisabled = new Set(dedupeIds((p.disabled ?? []).filter((x) => valid.has(x))));
         savedDisabledRef.current = savedDisabled;
         setDisabled(savedDisabled);
+        const savedGroups = normalizeGroups(p.groups, valid);
+        savedGroupsRef.current = savedGroups;
+        setGroups(savedGroups);
         setProj(p);
         setSegs(t.segments);
         setSpeakerNames(Object.fromEntries((t.speakers || []).map((s) => [s.id, s.name || s.label])));
@@ -93,34 +115,53 @@ export default function Editor() {
     // Without the lock the write would be rejected anyway — don't pretend.
     if (!proj || !mine) return;
     const s = savedRef.current;
-    if (order === s && disabled === savedDisabledRef.current) return;
+    if (order === s && disabled === savedDisabledRef.current && groups === savedGroupsRef.current) return;
     setSave("saving");
     const t = setTimeout(async () => {
       try {
         await updateDoc(doc(db, "projects", id), {
           edit: order,
           disabled: [...disabled],
+          groups: groups.map((g) => ({ id: g.id, name: g.name, color: g.color, segs: g.segs })),
           keptCount: order.filter((x) => !disabled.has(x)).length,
           updatedAt: serverTimestamp(),
         });
         savedRef.current = order;
         savedDisabledRef.current = disabled;
+        savedGroupsRef.current = groups;
         setSave("saved");
       } catch {
         setSave("error");
       }
     }, 800);
     return () => clearTimeout(t);
-  }, [order, disabled, proj, id, mine]);
+  }, [order, disabled, groups, proj, id, mine]);
 
   // ---- edit operations ----
+  // History snapshots both halves of an edit: undo has to be able to put back
+  // a grouping as well as a reorder, and the two are edited independently.
+  const pushHistory = () => setHistory((h) => [...h.slice(-49), { order, groups }]);
   const commit = (next) => {
-    setHistory((h) => [...h.slice(-49), order]);
+    pushHistory();
     setOrder(next);
+  };
+  const commitGroups = (next) => {
+    pushHistory();
+    setGroups(next);
+  };
+  // An edit that touches both halves at once (releasing a segment moves it
+  // out of its group *and* reorders the list) needs a single history entry,
+  // or undo would restore one half against the other.
+  const commitBoth = (nextOrder, nextGroups) => {
+    pushHistory();
+    setOrder(nextOrder);
+    setGroups(nextGroups);
   };
   const undo = () => {
     if (!history.length) return;
-    setOrder(history[history.length - 1]);
+    const last = history[history.length - 1];
+    setOrder(last.order);
+    setGroups(last.groups);
     setHistory((h) => h.slice(0, -1));
   };
   const remove = (sid) => commit(order.filter((x) => x !== sid));
@@ -173,11 +214,23 @@ export default function Editor() {
       setDisabled(new Set());
     }
   };
-  const toggleSelect = (sid, multi) => {
+  // mods.toggle: Ctrl/Cmd-click adds or removes this row.
+  // mods.range: Shift-click selects the whole run from the first selected
+  // row (in list order) to this one, replacing the previous selection.
+  const toggleSelect = (sid, mods) => {
     if (!mine) return; // selection only exists to drive batch edits
     setSelected((prev) => {
+      if (mods?.range && prev.size) {
+        const picked = order.filter((x) => prev.has(x));
+        const a = order.indexOf(picked[0]);
+        const b = order.indexOf(sid);
+        if (a !== -1 && b !== -1) {
+          const lo = Math.min(a, b);
+          return new Set(order.slice(lo, Math.max(a, b) + 1));
+        }
+      }
       const next = new Set(prev);
-      if (multi) {
+      if (mods?.toggle) {
         if (next.has(sid)) next.delete(sid);
         else next.add(sid);
       } else {
@@ -188,6 +241,100 @@ export default function Editor() {
     });
   };
   const clearSelection = () => setSelected(new Set());
+  // ---- groups ----
+  // A group is a run of segments that follow each other, so only a contiguous
+  // selection can become one — that is also what lets the whole group be moved
+  // later as a single block. `groupable` is null when the selection does not
+  // qualify, and drives both the button's state and the grouping itself.
+  const groupable = contiguousSelection(order, selected);
+  const groupSelection = () => {
+    if (!mine || !groupable) return;
+    const ids = groupable;
+    const name = window.prompt("Name this group:", `Group ${groups.length + 1}`);
+    if (name === null) return; // cancelled
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    commitGroups(createGroup(groups, trimmed.slice(0, 60), ids));
+    setSelected(new Set());
+  };
+  const renameAGroup = (gid) => {
+    const g = groups.find((x) => x.id === gid);
+    if (!g) return;
+    const name = window.prompt("Group name:", g.name);
+    if (name === null) return;
+    const next = renameGroup(groups, gid, name);
+    if (next !== groups) commitGroups(next);
+  };
+  const recolorAGroup = (gid) => commitGroups(recolorGroup(groups, gid));
+  const dissolveAGroup = (gid) => {
+    if (!window.confirm("Ungroup these segments? They stay in the list, in the same order.")) return;
+    commitGroups(dissolveGroup(groups, gid));
+    setCollapsed((prev) => {
+      if (!prev.has(gid)) return prev;
+      const next = new Set(prev);
+      next.delete(gid);
+      return next;
+    });
+  };
+  const toggleCollapse = (gid) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(gid)) next.delete(gid);
+      else next.add(gid);
+      return next;
+    });
+
+  // Resolve whatever a drag landed on to a real segment id that `moveBlock` can
+  // use as an anchor. A row's id is its own. A header's (`group:<id>`) is not in
+  // the order at all, so it has to stand in for one of the group's members — and
+  // which one depends on which side the drag came from, because `moveBlock`
+  // inserts *after* an anchor the block arrived at from above and *before* one it
+  // arrived at from below. Picking the group's last member when arriving from
+  // above and its first when arriving from below is what puts the block at the
+  // group's edge; anchoring on the first member either way would land a block
+  // arriving from above *between* the group's first two members and split the
+  // group, breaking the contiguity every block move depends on.
+  const memberAnchor = (id, moving) => {
+    if (typeof id !== "string" || !id.startsWith(GROUP_PREFIX)) return id;
+    const g = groups.find((x) => x.id === id.slice(GROUP_PREFIX.length));
+    if (!g) return null;
+    const inOrder = new Set(order);
+    // Sorted by list position rather than taken as stored: a group hand-edited
+    // in Firestore can have `segs` out of sequence.
+    const segs = g.segs
+      .filter((sid) => inOrder.has(sid))
+      .sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    if (!segs.length) return null; // nothing left to drop it next to
+    const fromIdx = Math.min(...moving.map((sid) => order.indexOf(sid)));
+    return fromIdx < order.indexOf(segs[segs.length - 1])
+      ? segs[segs.length - 1]
+      : segs[0];
+  };
+  // A drop that changes nothing must not cost an undo step.
+  const sameOrder = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+  // Move a whole group so it sits at `anchorId`, its members staying together
+  // and in order. This works on the full order rather than the visible page, so
+  // a group that spans a page boundary moves as one piece instead of being cut
+  // in half by whichever page happens to be open.
+  const moveGroup = (gid, anchorId) => {
+    const g = groups.find((x) => x.id === gid);
+    if (!g) return;
+    const inOrder = new Set(order);
+    const moving = g.segs.filter((sid) => inOrder.has(sid));
+    const anchor = memberAnchor(anchorId, moving);
+    if (anchor == null) return;
+    const next = moveBlock(order, moving, anchor);
+    if (!sameOrder(next, order)) commit(next);
+  };
+  // Release takes a segment out of its group and drops it in right after the
+  // group — the group keeps its remaining members in order.
+  const releaseOne = (sid) => {
+    if (!mine) return;
+    const { groups: nextGroups, order: nextOrder } = releaseSegments(groups, order, [sid]);
+    if (nextGroups === groups && nextOrder === order) return; // not grouped
+    commitBoth(nextOrder, nextGroups);
+  };
   const batchDelete = () => {
     if (!selected.size) return;
     commit(order.filter((x) => !selected.has(x)));
@@ -212,39 +359,157 @@ export default function Editor() {
   const start = cur * pageSize;
   const pageIds = order.slice(start, start + pageSize);
 
+  // ---- groups, as rendered on this page ----
+  const groupOf = useMemo(() => segmentGroupMap(groups), [groups]);
+  // A group's header sits above its first member *on this page*, so it follows
+  // the segments around when they are dragged rather than fighting the order.
+  const headerAt = useMemo(() => {
+    const m = new Map();
+    pageIds.forEach((sid, i) => {
+      const gi = groupOf.get(sid);
+      if (gi != null && !m.has(gi)) m.set(gi, i);
+    });
+    return m;
+  }, [pageIds, groupOf]);
+  // Playable length of each group, in seconds. Only *enabled* segments count:
+  // a disabled row is skipped by the render, so counting its time would
+  // overstate how long the group actually is.
+  const groupSeconds = useMemo(() => {
+    const m = new Map();
+    for (const g of groups) {
+      let total = 0;
+      for (const sid of g.segs) {
+        if (disabled.has(sid)) continue;
+        const s = segs[sid];
+        // A group edited by hand in Firestore can name a segment that no
+        // longer exists; skip it rather than reading off the end of the array.
+        if (s) total += Math.max(0, s.end - s.start);
+      }
+      m.set(g.id, total);
+    }
+    return m;
+  }, [groups, disabled, segs]);
+  // Grouped members of the current selection — drives the batch "Release"
+  // button. Rows outside the selection (or not in any group) are ignored.
+  const selectedGrouped = useMemo(
+    () => [...selected].filter((sid) => groupOf.has(sid)),
+    [selected, groupOf]
+  );
+  const releaseSelection = () => {
+    if (!mine || !selectedGrouped.length) return;
+    const { groups: nextGroups, order: nextOrder } = releaseSegments(groups, order, selectedGrouped);
+    commitBoth(nextOrder, nextGroups);
+    setSelected(new Set());
+  };
+
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
   const onDragEnd = ({ active, over }) => {
-    if (!over || active.id === over.id) return;
-    const activeIdx = pageIds.indexOf(active.id);
-    const overIdx = pageIds.indexOf(over.id);
-    if (activeIdx === -1 || overIdx === -1) return;
-
-    // If dragging a selected segment and multiple are selected, move them all
-    if (selected.has(active.id) && selected.size > 1) {
-      const selectedIds = new Set([...selected].filter((id) => pageIds.includes(id)));
-      const targetIdx = overIdx;
-      const moving = pageIds.filter((id) => selectedIds.has(id));
-      const remaining = pageIds.filter((id) => !selectedIds.has(id));
-
-      // Find where to insert the moving block
-      let insertAt = 0;
-      for (let i = 0; i < remaining.length; i++) {
-        if (remaining[i] === over.id) {
-          insertAt = targetIdx > activeIdx ? i + 1 : i;
-          break;
-        }
-      }
-
-      const newPageIds = [...remaining.slice(0, insertAt), ...moving, ...remaining.slice(insertAt)];
-      commit([...order.slice(0, start), ...newPageIds, ...order.slice(start + PAGE_SIZE)]);
+    cancelExpand();
+    if (!over) return;
+    // A group header is dragged by its own id rather than a segment's, so it
+    // takes every member with it instead of a single row.
+    if (typeof active.id === "string" && active.id.startsWith(GROUP_PREFIX)) {
+      moveGroup(active.id.slice(GROUP_PREFIX.length), over.id);
       return;
     }
+    if (active.id === over.id) return;
 
-    const moved = arrayMove(pageIds, activeIdx, overIdx);
-    commit([...order.slice(0, start), ...moved, ...order.slice(start + PAGE_SIZE)]);
+    // One drop rule covers every case, because `groupOf` is either a group
+    // index or undefined: where the row lands and which group that group is
+    // decide whether this is a reorder, a join, a move between groups, or a
+    // rejection.
+
+    const activeGroup = groupOf.get(active.id);
+
+    // Which rows travel. A multi-row drag moves the contiguous selection the
+    // dragged row belongs to, so the block keeps its shape; a scattered
+    // selection falls back to the row under the pointer.
+    let moving = contiguousSelection(order, selected);
+    if (moving && !moving.includes(active.id)) moving = null;
+    if (!moving) moving = [active.id];
+    // Only members of the dragged row's own group travel with it — a selection
+    // that straddles a group boundary moves that group, not both halves.
+    if (activeGroup != null) {
+      const own = moving.filter((sid) => groupOf.get(sid) === activeGroup);
+      moving = own.includes(active.id) ? own : [active.id];
+    }
+
+    // `over` may be a header rather than a row, which is not in the order at
+    // all, so it is resolved to one of the group's members first. The moving
+    // block has to be known by then, because which member stands in for the
+    // header depends on which side of it the block arrives from.
+    const anchor = memberAnchor(over.id, moving);
+    if (anchor == null) return; // nothing to drop it next to
+
+    const targetGroup = groupOf.get(anchor);
+    const nextOrder = moveBlock(order, moving, anchor);
+    if (sameOrder(nextOrder, order)) return; // landed where it already was
+
+    if (targetGroup == null) {
+      // Dropped among ungrouped rows. A grouped row cannot leave its group, so
+      // the drop is refused and the row snaps back where it was.
+      if (activeGroup != null) return;
+      commit(nextOrder);
+      return;
+    }
+    if (targetGroup === activeGroup) {
+      // Rearranging inside the group it is already in: membership is unchanged,
+      // so `groups` does not need rewriting — moveBlock sorts each block by
+      // list position, which is what keeps a group's members in order.
+      commit(nextOrder);
+      return;
+    }
+    // Joining, or moving between groups, changes membership as well as order —
+    // one edit as far as undo is concerned, so both halves go in one entry.
+    commitBoth(nextOrder, mergeIntoGroup(groups, groups[targetGroup].id, moving, nextOrder));
+  };
+
+  // Dragging toward a collapsed group expands it, so its members become visible
+  // and droppable instead of hiding behind the bar. It takes a second of hover
+  // first, because a drag that only passes over the bar on its way somewhere
+  // else should not reflow the list underneath the pointer.
+  const expandTimer = useRef(null);
+  const cancelExpand = () => {
+    if (!expandTimer.current) return;
+    clearTimeout(expandTimer.current.handle);
+    expandTimer.current = null;
+  };
+  // Without this a drag abandoned mid-gesture leaves the timer armed, and it
+  // opens a group nobody is dragging toward.
+  useEffect(() => () => cancelExpand(), []);
+
+  const onDragOver = ({ active, over }) => {
+    const isHeader =
+      over && typeof over.id === "string" && over.id.startsWith(GROUP_PREFIX);
+    const gid = isHeader ? over.id.slice(GROUP_PREFIX.length) : null;
+    // Every exit cancels. `over` only changes when the collision target does,
+    // so a pointer that has moved off the bar is only ever seen leaving it.
+    if (!gid) return cancelExpand();
+    // A header is a drop target under its own id, so collision detection
+    // reports it as `over` the instant its grip is picked up — expanding then
+    // would open the group underneath the drag that is moving it. A row's id
+    // never carries the group prefix, so this only ever matches a group drag.
+    if (active.id === over.id) return cancelExpand();
+    if (!collapsed.has(gid)) return cancelExpand();
+    // Still counting the same group: leave its clock running rather than
+    // restarting it on every collision event.
+    if (expandTimer.current?.gid === gid) return;
+    cancelExpand();
+    expandTimer.current = {
+      gid,
+      handle: setTimeout(() => {
+        expandTimer.current = null;
+        setCollapsed((prev) => {
+          if (!prev.has(gid)) return prev;
+          const next = new Set(prev);
+          next.delete(gid);
+          return next;
+        });
+      }, EXPAND_DELAY_MS),
+    };
   };
 
   // ---- preview of the edit ----
@@ -258,7 +523,7 @@ export default function Editor() {
     if (!preview.playing || preview.activeId == null) return;
     const idx = order.indexOf(preview.activeId);
     if (idx >= 0 && Math.floor(idx / PAGE_SIZE) !== cur) setPage(Math.floor(idx / PAGE_SIZE));
-    document.getElementById(`seg-${preview.activeId}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    document.getElementById(`seg-${idx + 1}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [preview.activeId, preview.playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const deleted = useMemo(() => {
@@ -312,9 +577,33 @@ export default function Editor() {
         )}
         {selected.size > 0 && (
           <>
-            <button onClick={() => batchDisable(true)} title={`Disable ${selected.size} selected`}><Icon name="power" size={15} /> Disable ({selected.size})</button>
-            <button onClick={() => batchDisable(false)} title={`Enable ${selected.size} selected`}><Icon name="replay" size={15} /> Enable ({selected.size})</button>
-            <button className="danger" onClick={batchDelete} title={`Delete ${selected.size} selected`}><Icon name="x" size={15} /> Delete ({selected.size})</button>
+            <button
+              onClick={groupSelection}
+              disabled={!groupable}
+              title={
+                selected.size < 2
+                  ? "Select at least two segments to group them"
+                  : groupable
+                    ? `Group these ${groupable.length} segments into a collapsible group`
+                    : "Only segments that follow each other can be grouped — select a run of rows"
+              }
+            >
+              <Icon name="stack" size={15} /> Group ({groupable ? groupable.length : selected.size})
+            </button>
+            {selectedGrouped.length > 0 && (
+              <button
+                onClick={releaseSelection}
+                title={`Release ${selectedGrouped.length} grouped segment${selectedGrouped.length === 1 ? "" : "s"} — they leave their group${selectedGrouped.length === 1 ? "s" : ""} and land right after it`}
+              >
+                <Icon name="release" size={15} /> Release ({selectedGrouped.length})
+              </button>
+            )}
+            {/* Icon plus the count only — the verbs are in the tooltip, and
+                repeating "Disable / Enable / Delete" three times in one bar
+                buried the number each one acts on. */}
+            <button onClick={() => batchDisable(true)} title={`Disable ${selected.size} selected`} aria-label={`Disable ${selected.size} selected`}><Icon name="power" size={15} /> {selected.size}</button>
+            <button onClick={() => batchDisable(false)} title={`Enable ${selected.size} selected`} aria-label={`Enable ${selected.size} selected`}><Icon name="replay" size={15} /> {selected.size}</button>
+            <button className="danger" onClick={batchDelete} title={`Delete ${selected.size} selected`} aria-label={`Delete ${selected.size} selected`}><Icon name="x" size={15} /> {selected.size}</button>
             <button onClick={clearSelection}>Clear selection</button>
           </>
         )}
@@ -368,26 +657,64 @@ export default function Editor() {
             <button onClick={() => setPage(cur + 1)} disabled={cur >= pages - 1}>Next ›</button>
           </div>
 
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+          {groups.length > 0 && (
+            <div className="grp-toolbar">
+              <span className="small muted">
+                {groups.length} group{groups.length === 1 ? "" : "s"} · {groups.reduce((a, g) => a + g.segs.length, 0)} grouped segments
+              </span>
+            </div>
+          )}
+
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={cancelExpand}>
             <SortableContext items={pageIds} strategy={verticalListSortingStrategy}>
-              {pageIds.map((sid, i) => (
-                <SegmentRow
-                  key={sid}
-                  seg={segs[sid]}
-                  pos={start + i + 1}
-                  speaker={speakerNames[segs[sid].speaker] ?? segs[sid].speaker}
-                  active={preview.activeId === sid}
-                  disabled={disabled.has(sid)}
-                  selected={selected.has(sid)}
-                  readOnly={!mine}
-                  onPlay={preview.play}
-                  onDelete={remove}
-                  onToggleDisabled={toggleDisabled}
-                  onMove={move}
-                  onEditTime={editTime}
-                  onSelect={toggleSelect}
-                />
-              ))}
+              {pageIds.map((sid, i) => {
+                const gi = groupOf.get(sid);
+                const g = gi != null ? groups[gi] : null;
+                const isCollapsed = g != null && collapsed.has(g.id);
+                // The header marks the group's first member *on this page*, so a
+                // group that spans a page boundary gets a header on each page it
+                // covers instead of vanishing on the second one.
+                const showHeader = g != null && headerAt.get(gi) === i;
+                // Collapsed means collapsed — not one member row left over
+                // alongside the header, which is what the first member used to do.
+                if (isCollapsed && !showHeader) return null;
+                return (
+                  <Fragment key={sid}>
+                    {showHeader && (
+                      <GroupHeader
+                        group={g}
+                        count={g.segs.length}
+                        seconds={groupSeconds.get(g.id)}
+                        collapsed={collapsed.has(g.id)}
+                        readOnly={!mine}
+                        onToggle={() => toggleCollapse(g.id)}
+                        onRename={() => renameAGroup(g.id)}
+                        onRecolor={() => recolorAGroup(g.id)}
+                        onDissolve={() => dissolveAGroup(g.id)}
+                      />
+                    )}
+                    {!isCollapsed && (
+                      <SegmentRow
+                        seg={segs[sid]}
+                        pos={start + i + 1}
+                        speaker={speakerNames[segs[sid].speaker] ?? segs[sid].speaker}
+                        groupColor={g ? g.color : null}
+                        active={preview.activeId === sid}
+                        disabled={disabled.has(sid)}
+                        selected={selected.has(sid)}
+                        readOnly={!mine}
+                        onPlay={preview.play}
+                        onDelete={remove}
+                        onToggleDisabled={toggleDisabled}
+                        onMove={move}
+                        onEditTime={editTime}
+                        onSelect={toggleSelect}
+                        onRelease={releaseOne}
+                      />
+                    )}
+                  </Fragment>
+                );
+              })}
             </SortableContext>
           </DndContext>
           {order.length === 0 && <p className="muted">All segments deleted. Restore some below.</p>}

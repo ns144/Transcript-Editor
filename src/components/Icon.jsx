@@ -22,7 +22,11 @@ const PATHS = {
   sun: <><circle cx="12" cy="12" r="4" /><path d="M3 12h1M8 3v1M16 3v1M20 12h1M12 20v1M5.6 5.6l.7.7M17.7 17.7l.7.7M18.4 5.6l-.7.7M6.3 17.7l-.7.7" /></>,
   moon: <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446A9 9 0 1 1 12 3z" />,
   video: <><rect x="2" y="6" width="14" height="12" rx="2" /><path d="M16 10l6-4v12l-6-4" /></>,
+  // Tabler "stack-2": three stacked plates — reads as "these belong together".
+  stack: <><path d="M12 4l8 4-8 4-8-4 8-4z" /><path d="M4 12l8 4 8-4" /><path d="M4 16l8 4 8-4" /></>,
   share: <><circle cx="6" cy="12" r="2.5" /><circle cx="17" cy="5.5" r="2.5" /><circle cx="17" cy="18.5" r="2.5" /><path d="M8.3 10.8l6.4-4.1" /><path d="M8.3 13.2l6.4 4.1" /></>,
+  // Tabler "logout": an arrow leaving an enclosure — releasing from a group.
+  release: <><path d="M13 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5" /><path d="M9 8l4 4-4 4" /><path d="M13 12H3" /></>,
   lock: <><rect x="5" y="10" width="14" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></>,
 };
 

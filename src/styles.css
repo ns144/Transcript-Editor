@@ -19,6 +19,15 @@ html[data-theme="light"] {
   --tint: 129 145 145 / 0.14; /* active-row wash */
   --danger: 162 84 63;        /* muted terracotta, functional error only */
   --track: 99 99 99;          /* scrollbar thumb base */
+  /* Group ramp, --g0..--g5. Derived from --accent (#819191) and walked toward
+     blue one step at a time — the only place a second hue appears, and only
+     ever as a functional colour code (see STYLE-GUIDE.md §1.5 / §5.3). */
+  --g0: 129 145 145;          /* #819191 the accent itself */
+  --g1: 122 148 160;          /* #7A94A0 */
+  --g2: 110 151 175;          /* #6E97AF */
+  --g3: 95 154 189;           /* #5F9ABD */
+  --g4: 92 143 196;           /* #5C8FC4 */
+  --g5: 92 131 203;           /* #5C83CB — stops short of indigo/violet */
 }
 
 html[data-theme="dark"] {
@@ -35,6 +44,14 @@ html[data-theme="dark"] {
   --tint: 255 255 255 / 0.07; /* active-row wash */
   --danger: 208 135 112;      /* #D08770 muted terracotta */
   --track: 99 99 99;          /* scrollbar thumb base */
+  /* Group ramp: the same six steps, lifted so each still reads against the
+     near-black fill. Same hue walk as the light theme. */
+  --g0: 143 173 174;          /* #8FADAE */
+  --g1: 139 172 177;          /* #8BACB1 */
+  --g2: 135 169 181;          /* #87A9B5 */
+  --g3: 131 164 185;          /* #83A4B9 */
+  --g4: 127 157 189;          /* #7F9DBD */
+  --g5: 123 149 193;          /* #7B95C1 */
 }
 
 :root {
@@ -403,6 +420,9 @@ progress { width: 100%; accent-color: rgb(var(--accent)); }
   grid-template-columns: 28px 78px 1fr auto;
   gap: 0.6rem;
   align-items: start;
+  /* Shift-click extends the selection — the browser's text selection would
+     otherwise smear across the rows in between. */
+  user-select: none;
   background: transparent;
   border: 1px solid rgb(var(--border));
   border-radius: 8px;
@@ -489,6 +509,116 @@ progress { width: 100%; accent-color: rgb(var(--accent)); }
 }
 .acts button.danger:hover { border-color: rgb(var(--danger)); color: rgb(var(--danger)); }
 .acts button.on { color: rgb(var(--accent)); }
+
+/* ---------- Segment groups ----------
+   Collapsible, colour-coded clusters. Every shade comes from the --g0..--g5
+   ramp defined per theme above; a group's shade is exposed as --grp by the
+   .g0..g5 class, so nothing here hard-codes a colour. */
+
+.g0 { --grp: var(--g0); }
+.g1 { --grp: var(--g1); }
+.g2 { --grp: var(--g2); }
+.g3 { --grp: var(--g3); }
+.g4 { --grp: var(--g4); }
+.g5 { --grp: var(--g5); }
+
+.grp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.grp-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid rgb(var(--border));
+  border-left: 3px solid rgb(var(--grp));
+  border-radius: 8px;
+  background: rgb(var(--grp) / 0.07);
+  padding: 0.3rem 0.5rem;
+  margin: 0.75rem 0 0.35rem;
+}
+/* The first group on a page must not push the list down */
+.grp-head:first-child { margin-top: 0; }
+
+/* The group's own drag handle, matching the row grip. */
+.grp-handle {
+  cursor: grab;
+  border: 0;
+  background: none;
+  padding: 0.1rem;
+  touch-action: none;
+  color: rgb(var(--grp));
+  min-width: 0;
+  flex: none;
+}
+.grp-handle:hover { border-color: transparent; color: rgb(var(--text)); }
+.grp-handle:active { cursor: grabbing; }
+.grp-head.dragging {
+  box-shadow: 0 6px 18px rgb(5 5 10 / 0.12);
+  border-color: rgb(var(--grp));
+}
+
+.grp-toggle {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  border-color: transparent;
+  background: none;
+  padding: 0.15rem 0.2rem;
+  text-align: left;
+}
+.grp-toggle:hover { border-color: transparent; color: rgb(var(--grp)); }
+.grp-toggle svg { color: rgb(var(--grp)); flex: none; }
+
+.grp-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.grp-meta {
+  color: rgb(var(--text) / 0.55);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+/* The group's length in seconds, sitting right after its name. Same muted
+   scale as the segment count, but split off by a rule so the two figures do
+   not read as a single number. */
+.grp-dur {
+  color: rgb(var(--text) / 0.55);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  padding-left: 0.5rem;
+  border-left: 1px solid rgb(var(--text) / 0.15);
+}
+
+/* Doubles as the "next shade" control */
+.grp-swatch {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgb(var(--grp));
+  background: rgb(var(--grp) / 0.5);
+}
+.grp-swatch:hover { background: rgb(var(--grp) / 0.85); }
+
+/* Member rows carry their group's shade as a hairline bar and a faint wash. */
+.seg.grouped {
+  border-left: 3px solid rgb(var(--grp));
+  background: rgb(var(--grp) / 0.04);
+}
+/* .seg:hover / .active / .selected / .dragging all set `border-color`, which
+   would repaint the bar away. Re-assert it for every one of those states. */
+.seg.grouped:hover,
+.seg.grouped.active,
+.seg.grouped.selected,
+.seg.grouped.dragging { border-left-color: rgb(var(--grp)); }
 
 /* ---------- Inline time edit ---------- */
 
