@@ -138,17 +138,19 @@ export default function Dashboard() {
   return (
     <div className="page">
       <header className="bar">
-        <div className="brand">
-          <span className="brand-title">Transcript Editor</span>
-          <span className="brand-subline">
-            by <a href="https://nikolasschaber.de" target="_blank" rel="noopener noreferrer">Nikolas Schaber</a>
-          </span>
+        <div className="bar-row">
+          <div className="brand">
+            <span className="brand-title">Transcript Editor</span>
+            <span className="brand-subline">
+              by <a href="https://nikolasschaber.de" target="_blank" rel="noopener noreferrer">Nikolas Schaber</a>
+            </span>
+          </div>
+          <span className="spacer" />
+          <span className="muted">{user.email}</span>
+          <ThemeToggle />
+          <button onClick={() => signOut(auth)}>Sign out</button>
+          <button className="primary" onClick={() => setShowNew(true)}><Icon name="plus" size={15} /> New project</button>
         </div>
-        <span className="spacer" />
-        <span className="muted">{user.email}</span>
-        <ThemeToggle />
-        <button onClick={() => signOut(auth)}>Sign out</button>
-        <button className="primary" onClick={() => setShowNew(true)}><Icon name="plus" size={15} /> New project</button>
       </header>
 
       <h2 className="page-heading">Projects</h2>

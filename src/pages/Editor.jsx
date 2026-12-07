@@ -241,6 +241,43 @@ export default function Editor() {
     });
   };
   const clearSelection = () => setSelected(new Set());
+
+  // Clicking the background — any empty space that belongs to neither a
+  // segment row nor a control of its own — clears the selection. People reach
+  // for that gesture without thinking to look for the toolbar's button.
+  //
+  // The pointer travel check matters more than it looks: a finished dnd-kit
+  // reorder and a text-selection drag both end with a `click` that fires on
+  // whatever the common ancestor of pointerdown and pointerup happened to be,
+  // which for a drag is usually the page background. Without the check, every
+  // drag would silently drop the selection it just acted on.
+  //
+  // 4px sits just under the PointerSensor's 5px activation distance, so any
+  // gesture that could have started a drag is also too far to count as a click.
+  const downAt = useRef(null);
+  useEffect(() => {
+    const onDown = (e) => { downAt.current = [e.clientX, e.clientY]; };
+    const onDocClick = (e) => {
+      const start = downAt.current;
+      downAt.current = null;
+      if (!selected.size) return; // nothing selected — nothing to clear
+      if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 4) return;
+      if (!(e.target instanceof Node)) return;
+      // Row clicks belong to the row: SegmentRow decides what a plain,
+      // Ctrl/Cmd or Shift click on a row means.
+      if (e.target.closest(".seg")) return;
+      // Controls keep their own meaning. This is what stops the toolbar's
+      // buttons from dismissing the selection they act on.
+      if (e.target.closest("button, a, input, select, textarea, label")) return;
+      setSelected(new Set());
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("click", onDocClick);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("click", onDocClick);
+    };
+  }, [selected.size]);
   // ---- groups ----
   // A group is a run of segments that follow each other, so only a contiguous
   // selection can become one — that is also what lets the whole group be moved
@@ -565,50 +602,67 @@ export default function Editor() {
   return (
     <div className="page wide">
       <header className="bar" ref={setBarRef}>
-        <Link to="/">← Projects</Link>
-        <h1>{proj.name}</h1>
-        <span className="spacer" />
-        <span className={`small status-line ${save === "error" ? "error" : "muted"}`}>{saveBadge}</span>
-        {mine && (
-          <>
-            <button onClick={undo} disabled={!history.length}><Icon name="undo" size={15} /> Undo</button>
-            <button onClick={resetAll}>Reset</button>
-          </>
-        )}
-        {selected.size > 0 && (
-          <>
-            <button
-              onClick={groupSelection}
-              disabled={!groupable}
-              title={
-                selected.size < 2
+        {/* Row one: navigation, project name, save state, and the actions that
+            are always available. */}
+        <div className="bar-row">
+          <Link to="/">← Projects</Link>
+          <h1>{proj.name}</h1>
+          <span className="spacer" />
+          <span className={`small status-line ${save === "error" ? "error" : "muted"}`}>{saveBadge}</span>
+          {mine && (
+            <>
+              <button onClick={undo} disabled={!history.length}><Icon name="undo" size={15} /> Undo</button>
+              <button onClick={resetAll}>Reset</button>
+            </>
+          )}
+          <button onClick={exportJson}><Icon name="download" size={15} /> Export edit (JSON)</button>
+          <ThemeToggle />
+        </div>
+        {/* Row two: the selection toolbar. It is always rendered and merely
+            goes inactive with nothing selected — mounting it on the first
+            selection grew the header by a row and shoved the whole editor
+            down, which is a jarring thing for a click to do. */}
+        <div className="bar-row sub">
+          <span className="small muted sel-count">
+            {selected.size ? `${selected.size} selected` : "No selection"}
+          </span>
+          <button
+            onClick={groupSelection}
+            disabled={!groupable}
+            title={
+              !selected.size
+                ? "Select segments to group them"
+                : selected.size < 2
                   ? "Select at least two segments to group them"
                   : groupable
                     ? `Group these ${groupable.length} segments into a collapsible group`
                     : "Only segments that follow each other can be grouped — select a run of rows"
-              }
-            >
-              <Icon name="stack" size={15} /> Group ({groupable ? groupable.length : selected.size})
-            </button>
-            {selectedGrouped.length > 0 && (
-              <button
-                onClick={releaseSelection}
-                title={`Release ${selectedGrouped.length} grouped segment${selectedGrouped.length === 1 ? "" : "s"} — they leave their group${selectedGrouped.length === 1 ? "s" : ""} and land right after it`}
-              >
-                <Icon name="release" size={15} /> Release ({selectedGrouped.length})
-              </button>
-            )}
-            {/* Icon plus the count only — the verbs are in the tooltip, and
-                repeating "Disable / Enable / Delete" three times in one bar
-                buried the number each one acts on. */}
-            <button onClick={() => batchDisable(true)} title={`Disable ${selected.size} selected`} aria-label={`Disable ${selected.size} selected`}><Icon name="power" size={15} /> {selected.size}</button>
-            <button onClick={() => batchDisable(false)} title={`Enable ${selected.size} selected`} aria-label={`Enable ${selected.size} selected`}><Icon name="replay" size={15} /> {selected.size}</button>
-            <button className="danger" onClick={batchDelete} title={`Delete ${selected.size} selected`} aria-label={`Delete ${selected.size} selected`}><Icon name="x" size={15} /> {selected.size}</button>
-            <button onClick={clearSelection}>Clear selection</button>
-          </>
-        )}
-        <button onClick={exportJson}><Icon name="download" size={15} /> Export edit (JSON)</button>
-        <ThemeToggle />
+            }
+          >
+            <Icon name="stack" size={15} /> Group ({groupable ? groupable.length : selected.size})
+          </button>
+          {/* Always present, unlike the row it lives in: dropping it in and out
+              would slide everything to its left sideways every time the
+              selection touched a group. */}
+          <button
+            onClick={releaseSelection}
+            disabled={!selectedGrouped.length}
+            title={
+              !selectedGrouped.length
+                ? "Select grouped segments to release them from their group"
+                : `Release ${selectedGrouped.length} grouped segment${selectedGrouped.length === 1 ? "" : "s"} — they leave their group${selectedGrouped.length === 1 ? "" : "s"} and land right after it`
+            }
+          >
+            <Icon name="release" size={15} /> Release ({selectedGrouped.length})
+          </button>
+          {/* Icon plus the count only — the verbs are in the tooltip, and
+              repeating "Disable / Enable / Delete" three times in one bar
+              buried the number each one acts on. */}
+          <button onClick={() => batchDisable(true)} disabled={!selected.size} title={selected.size ? `Disable ${selected.size} selected` : "Select segments to disable them"} aria-label={selected.size ? `Disable ${selected.size} selected` : "Disable selected segments"}><Icon name="power" size={15} /> {selected.size}</button>
+          <button onClick={() => batchDisable(false)} disabled={!selected.size} title={selected.size ? `Enable ${selected.size} selected` : "Select segments to enable them"} aria-label={selected.size ? `Enable ${selected.size} selected` : "Enable selected segments"}><Icon name="replay" size={15} /> {selected.size}</button>
+          <button className="danger" onClick={batchDelete} disabled={!selected.size} title={selected.size ? `Delete ${selected.size} selected` : "Select segments to delete them"} aria-label={selected.size ? `Delete ${selected.size} selected` : "Delete selected segments"}><Icon name="x" size={15} /> {selected.size}</button>
+          <button onClick={clearSelection} disabled={!selected.size}>Clear selection</button>
+        </div>
       </header>
 
       <div className="layout">

@@ -234,11 +234,12 @@ progress { width: 100%; accent-color: rgb(var(--accent)); }
 
 /* ---------- Header bar: translucent fill @ 90% + blur (guide §6) ---------- */
 
+/* Two stacked rows rather than one wrapping flex line: the selection toolbar
+   is a separate row so it never pushes the always-on controls around. */
 .bar {
   display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 0.55rem;
   position: sticky;
   top: 0;
   z-index: 10;
@@ -247,6 +248,24 @@ progress { width: 100%; accent-color: rgb(var(--accent)); }
   padding: 0.7rem 0;
   margin-bottom: 1rem;
 }
+
+/* Rows wrap on narrow viewports — they only stop competing with each other. */
+.bar-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+/* The selection row is quieter: a hairline above it, and its controls sit at
+   the right edge — they are subordinate to the row above, and tucking them
+   away from the project's own actions keeps the two from reading as one set. */
+.bar-row.sub {
+  justify-content: flex-end;
+  padding-top: 0.55rem;
+  border-top: 1px solid rgb(var(--border));
+}
+.sel-count { white-space: nowrap; }
 
 /* ---------- Cards ---------- */
 
