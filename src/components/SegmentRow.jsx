@@ -28,10 +28,37 @@ export default function SegmentRow({ seg, pos, speaker, groupColor, active, disa
   };
 
   const handleRowClick = (e) => {
+    // A double-click on the text is a copy gesture, not a row select, so the
+    // second click of the pair must not change which rows are selected.
+    if (e.detail > 1 && e.target.closest(".txt")) return;
     if (e.target.closest("button") || e.target.closest("input")) return;
     // Ctrl/Cmd toggles a single row in or out; Shift extends the selection to
     // the run between the first selected row and this one.
     onSelect(seg.id, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey });
+  };
+
+  // Double-clicking the text selects just that segment's words, so they can be
+  // copied. The row itself stays user-select: none (see styles.css), which is
+  // what stops a Shift-click range select from smearing across the rows in
+  // between; opting this element back in is all it takes.
+  //
+  // The range spans the text nodes rather than the whole element: the speaker
+  // chip is chrome in front of the words, and selectNodeContents would sweep
+  // its label into the selection and onto the clipboard.
+  const handleTextDoubleClick = (e) => {
+    const node = e.currentTarget;
+    const selection = window.getSelection();
+    if (!selection) return;
+    const words = [...node.childNodes].filter((child) => child.nodeType === Node.TEXT_NODE);
+    if (!words.length) return;
+    const last = words[words.length - 1];
+    const range = document.createRange();
+    range.setStart(words[0], 0);
+    range.setEnd(last, last.length);
+    // Deselect first so a prior text selection can't survive inside the range
+    // and swallow the first click of the following double-click.
+    selection.removeAllRanges();
+    selection.addRange(range);
   };
 
   // groupColor is the group's *shade* (0-5, mapped to --g0..--g5 in styles.css),
@@ -53,7 +80,11 @@ export default function SegmentRow({ seg, pos, speaker, groupColor, active, disa
         <span className="ts-play"><Icon name="play" size={13} /> {fmt(seg.start)}</span>
         <small>{Math.max(1, Math.round(seg.end - seg.start))}s</small>
       </button>
-      <div className="txt">
+      <div
+        className="txt"
+        onDoubleClick={handleTextDoubleClick}
+        title="Double-click to select the text"
+      >
         {speaker && <span className="spk">{speaker}</span>}
         {seg.text}
       </div>

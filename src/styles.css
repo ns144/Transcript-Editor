@@ -19,15 +19,25 @@ html[data-theme="light"] {
   --tint: 129 145 145 / 0.14; /* active-row wash */
   --danger: 162 84 63;        /* muted terracotta, functional error only */
   --track: 99 99 99;          /* scrollbar thumb base */
-  /* Group ramp, --g0..--g5. Derived from --accent (#819191) and walked toward
-     blue one step at a time — the only place a second hue appears, and only
-     ever as a functional colour code (see STYLE-GUIDE.md §1.5 / §5.3). */
-  --g0: 129 145 145;          /* #819191 the accent itself */
-  --g1: 122 148 160;          /* #7A94A0 */
-  --g2: 110 151 175;          /* #6E97AF */
-  --g3: 95 154 189;           /* #5F9ABD */
-  --g4: 92 143 196;           /* #5C8FC4 */
-  --g5: 92 131 203;           /* #5C83CB — stops short of indigo/violet */
+  /* Group ramp, --g0..--g5: a categorical palette, not a decorative one. The
+     only place a second hue appears, and only ever as a functional colour code
+     (see STYLE-GUIDE.md §1.5 / §5.3).
+
+     Six steps walk hue 168° (teal) → 226° (blue) and lightness 37% → 24%, so
+     the shades differ in *both* axes and stay tellable apart at a glance: the
+     closest pair is ΔE 16.7 in CIE76 Lab, where ~10 is the threshold for
+     "clearly different". The earlier ramp varied lightness alone over a 12° hue
+     span and collapsed to ΔE 7.7 — six shades that read as one.
+
+     Contrast against --fill runs 3.02:1 (g0) → 13.88:1 (g5). g0 sits at the
+     3:1 floor for graphical objects, which covers the grip, chevron and swatch
+     border; it is not meant to carry body copy. g5 stops short of indigo. */
+  --g0: 23 166 137;           /* #17A689 bright teal */
+  --g1: 21 154 153;           /* #159A99 */
+  --g2: 19 120 143;           /* #13788F */
+  --g3: 18 88 131;            /* #125883 */
+  --g4: 16 60 119;            /* #103C77 */
+  --g5: 15 36 108;            /* #0F246C dark blue */
 }
 
 html[data-theme="dark"] {
@@ -44,14 +54,20 @@ html[data-theme="dark"] {
   --tint: 255 255 255 / 0.07; /* active-row wash */
   --danger: 208 135 112;      /* #D08770 muted terracotta */
   --track: 99 99 99;          /* scrollbar thumb base */
-  /* Group ramp: the same six steps, lifted so each still reads against the
-     near-black fill. Same hue walk as the light theme. */
-  --g0: 143 173 174;          /* #8FADAE */
-  --g1: 139 172 177;          /* #8BACB1 */
-  --g2: 135 169 181;          /* #87A9B5 */
-  --g3: 131 164 185;          /* #83A4B9 */
-  --g4: 127 157 189;          /* #7F9DBD */
-  --g5: 123 149 193;          /* #7B95C1 */
+  /* Group ramp: the same 168°→226° hue walk as the light theme, lifted to sit
+     against --fill. Note the lightness runs 54% → 60%, i.e. *up* toward the
+     blue end rather than down as in light mode: blue is intrinsically
+     low-luminance, so on a near-black fill the dark end has to get lighter to
+     stay visible at all. Hue and chroma carry the range here, not darkness.
+     Contrast 4.57:1 (g5) → 11.24:1 (g1); closest pair ΔE 17.5. The previous
+     ramp held lightness nearly flat and collapsed to ΔE 2.5 — the shades were
+     all but identical. */
+  --g0: 56 220 187;           /* #38DCBB bright teal */
+  --g1: 62 219 218;           /* #3EDBDA */
+  --g2: 69 191 219;           /* #45BFDB */
+  --g3: 75 164 219;           /* #4BA4DB */
+  --g4: 81 140 218;           /* #518CDA */
+  --g5: 88 118 218;           /* #5876DA deep blue */
 }
 
 :root {
@@ -483,10 +499,16 @@ progress { width: 100%; accent-color: rgb(var(--accent)); }
 .ts-play { display: inline-flex; align-items: center; gap: 0.3rem; }
 .ts-play svg { color: rgb(var(--accent)); }
 
-.txt { padding-top: 0.1rem; }
+/* The row is user-select: none so Shift-click can range-select rows without
+   the browser smearing a text selection over them. The text is the one place
+   that has to be selectable — double-click it to copy a segment's words. */
+.txt { padding-top: 0.1rem; user-select: text; cursor: text; }
 
 /* Speaker chip: monochrome, accent hairline border (no rainbow, guide §1.5) */
 .spk {
+  /* Chip chrome, not part of the segment's words — keeps the speaker out of
+     the double-click copy and out of a drag-select across .txt. */
+  user-select: none;
   color: rgb(var(--accent));
   border: 1px solid rgb(var(--accent));
   border-radius: 9999px;
@@ -596,7 +618,10 @@ progress { width: 100%; accent-color: rgb(var(--accent)); }
   border-left: 1px solid rgb(var(--text) / 0.15);
 }
 
-/* Doubles as the "next shade" control */
+/* Doubles as the "next shade" control. Filled solid: this chip is the only
+   place the six shades are seen side by side, and at 50% alpha it showed a
+   washed-out approximation of the colour it was choosing. Hover lifts to a
+   ring instead of darkening the fill, so the shade stays true either way. */
 .grp-swatch {
   width: 18px;
   height: 18px;
@@ -604,9 +629,9 @@ progress { width: 100%; accent-color: rgb(var(--accent)); }
   padding: 0;
   border-radius: 4px;
   border: 1px solid rgb(var(--grp));
-  background: rgb(var(--grp) / 0.5);
+  background: rgb(var(--grp));
 }
-.grp-swatch:hover { background: rgb(var(--grp) / 0.85); }
+.grp-swatch:hover { box-shadow: 0 0 0 2px rgb(var(--grp) / 0.35); }
 
 /* Member rows carry their group's shade as a hairline bar and a faint wash. */
 .seg.grouped {
