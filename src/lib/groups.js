@@ -50,7 +50,10 @@ export function normalizeGroups(list, validIds) {
   const used = new Set();
   for (const g of out) {
     let c = g.color;
-    while (used.has(c)) c = (c + 1) % GROUP_SHADES;
+    // Stop once every shade is taken. Past that there is nowhere to walk to and
+    // the loop would spin forever — which is what a project with more than
+    // GROUP_SHADES groups used to do, hanging the tab on load.
+    while (used.size < GROUP_SHADES && used.has(c)) c = (c + 1) % GROUP_SHADES;
     g.color = c;
     used.add(c);
   }
@@ -76,6 +79,29 @@ export function contiguousSelection(orderIds, selected) {
   return last - first === ids.length - 1 ? ids : null;
 }
 
+// segment id -> its position in `order`, in one pass. `order.indexOf` is linear
+// per call, so using it inside a loop or a sort comparator makes the whole
+// reorder quadratic; build the map once instead.
+export function positionMap(order) {
+  const m = new Map();
+  order.forEach((sid, i) => m.set(sid, i));
+  return m;
+}
+
+// Insert `items` into `arr` at `at`, in order. Not `splice(at, 0, ...items)`:
+// spreading into a call passes one argument per item and overflows the engine's
+// argument limit on a big block. Slicing keeps each call small.
+function spliceInsert(arr, at, items) {
+  const CHUNK = 4096;
+  let pos = at;
+  for (let i = 0; i < items.length; i += CHUNK) {
+    const part = items.slice(i, i + CHUNK);
+    arr.splice(pos, 0, ...part);
+    pos += part.length;
+  }
+  return arr;
+}
+
 // Put a block of ids back into `order` so it sits at `anchorId`: before that row
 // when the drag came from above the anchor, after it when from below — the same
 // rule a single-row drag follows. Returns `order` itself when the move is a
@@ -84,7 +110,7 @@ export function moveBlock(order, moving, anchorId) {
   if (!moving.length) return order;
   // Position of every id, built once: the sort below and the two lookups that
   // follow all need it, and indexOf over a long order is linear each time.
-  const pos = new Map(order.map((sid, i) => [sid, i]));
+  const pos = positionMap(order);
   // The block travels in list order, not in whatever order the caller listed it.
   // A group edited by hand in Firestore can have `segs` out of sequence, and
   // splicing it in verbatim would carry the group around internally scrambled.
@@ -128,10 +154,9 @@ export function pullFromGroups(groups, ids) {
 export function mergeIntoGroup(groups, gid, ids, order) {
   if (!ids.length || !groups.some((g) => g.id === gid)) return groups;
   const picked = new Set(ids);
-  const at = (sid) => {
-    const i = order.indexOf(sid);
-    return i === -1 ? Number.MAX_SAFE_INTEGER : i;
-  };
+  const pos = positionMap(order);
+  // Lookups rather than `order.indexOf`, which the sort below runs per pair.
+  const at = (sid) => pos.get(sid) ?? Number.MAX_SAFE_INTEGER;
   return groups
     .map((g) => {
       if (g.id === gid) {
@@ -161,7 +186,9 @@ export function recolorGroup(groups, id) {
   return groups.map((g) => {
     if (g.id !== id) return g;
     let c = (g.color + 1) % GROUP_SHADES;
-    while (others.has(c)) c = (c + 1) % GROUP_SHADES;
+    // Same guard as normalizeGroups: past GROUP_SHADES groups there is no free
+    // shade to step to, and searching for one would spin forever.
+    while (others.size < GROUP_SHADES && others.has(c)) c = (c + 1) % GROUP_SHADES;
     return { ...g, color: c };
   });
 }
@@ -186,25 +213,47 @@ export function releaseSegments(groups, order, ids) {
     .map((g) => ({ ...g, segs: g.segs.filter((x) => !picked.has(x)) }))
     .filter((g) => g.segs.length);
   const out = [...nextOrder];
+  // Positions before any block is put back. Inserting only shifts what comes
+  // *after* the insert point, so a survivor's rank among the survivors never
+  // changes and these stay valid for every group below — one map for the whole
+  // loop instead of a scan per survivor.
+  const before = positionMap(nextOrder);
+  const inOrder = positionMap(order);
   for (const g of affected) {
     const survivors = g.segs.filter((sid) => !picked.has(sid));
-    const block = released.filter((sid) => g.segs.includes(sid));
+    const member = new Set(g.segs);
+    // `released` is already in list order, so intersecting keeps the block
+    // ordered without sorting. A Set, because `g.segs.includes` is linear in
+    // the group for every id released.
+    const block = released.filter((sid) => member.has(sid));
     let anchor;
     if (survivors.length) {
       // Insert the block after the survivor sitting furthest down the list.
-      anchor = survivors
-        .map((sid) => ({ sid, at: out.indexOf(sid) }))
-        .sort((a, b) => b.at - a.at)[0].sid;
+      let best = null;
+      let bestAt = -1;
+      for (const sid of survivors) {
+        const at = before.get(sid);
+        if (at !== undefined && at > bestAt) {
+          bestAt = at;
+          best = sid;
+        }
+      }
+      anchor = best;
     } else {
       // The whole group was released: place the block where the group used to
-      // start — after whatever un-released segment preceded it.
-      const first = Math.min(...g.segs.map((sid) => order.indexOf(sid)));
-      let j = first - 1;
+      // start — after whatever un-released segment preceded it. Ids no longer in
+      // the order are skipped rather than read as position zero.
+      let first = Infinity;
+      for (const sid of g.segs) {
+        const p = inOrder.get(sid);
+        if (p !== undefined && p < first) first = p;
+      }
+      let j = first === Infinity ? -1 : first - 1;
       while (j >= 0 && picked.has(order[j])) j -= 1;
       anchor = j === -1 ? null : order[j];
     }
-    if (anchor == null) out.unshift(...block);
-    else out.splice(out.indexOf(anchor) + 1, 0, ...block);
+    if (anchor == null) spliceInsert(out, 0, block);
+    else spliceInsert(out, out.indexOf(anchor) + 1, block);
   }
   return { groups: nextGroups, order: out };
 }

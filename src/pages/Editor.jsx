@@ -13,7 +13,7 @@ import { useAuth } from "../auth";
 import { fmt, fmtPremiere, buildRanges } from "../lib/util";
 import { dedupeIds } from "../lib/dedupe";
 import {
-  GROUP_SHADES, normalizeGroups, segmentGroupMap, contiguousSelection, moveBlock,
+  GROUP_SHADES, normalizeGroups, segmentGroupMap, contiguousSelection, moveBlock, positionMap,
   mergeIntoGroup, createGroup, renameGroup, recolorGroup, dissolveGroup, releaseSegments,
 } from "../lib/groups";
 import { usePreview } from "../lib/usePreview";
@@ -73,6 +73,10 @@ export default function Editor() {
   const [showDeleted, setShowDeleted] = useState(false);
   const [disabled, setDisabled] = useState(new Set());
   const [selected, setSelected] = useState(new Set());
+
+  // segment id -> its position in `order`, so the group helpers below look a
+  // position up instead of scanning for it. Rebuilt only when the order moves.
+  const posOf = useMemo(() => positionMap(order), [order]);
 
   // ---- load project, transcript and video URL ----
   useEffect(() => {
@@ -185,15 +189,20 @@ export default function Editor() {
       return next;
     });
   };
+  // segment id -> its index in `segs`, the transcript's original order. Used
+  // per row `restore` walks past, where a findIndex each time was quadratic.
+  const segOrigin = useMemo(() => new Map(segs.map((s, i) => [s.id, i])), [segs]);
   const restore = (sid) => {
     // Insert by original position: `order` may have been dragged into any
     // order, so comparing ids with `>` would put the segment back in the
     // wrong place. Fall back to the end if the original order is unknown.
-    const originalIdx = segs.findIndex((s) => s.id === sid);
+    const originalIdx = segOrigin.get(sid);
     let at = -1;
-    for (let i = 0; i < order.length; i++) {
-      const pos = segs.findIndex((s) => s.id === order[i]);
-      if (originalIdx !== -1 && pos > originalIdx) { at = i; break; }
+    if (originalIdx !== undefined) {
+      for (let i = 0; i < order.length; i++) {
+        const pos = segOrigin.get(order[i]);
+        if (pos !== undefined && pos > originalIdx) { at = i; break; }
+      }
     }
     const next = [...order];
     next.splice(at === -1 ? order.length : at, 0, sid);
@@ -283,7 +292,10 @@ export default function Editor() {
   // selection can become one — that is also what lets the whole group be moved
   // later as a single block. `groupable` is null when the selection does not
   // qualify, and drives both the button's state and the grouping itself.
-  const groupable = contiguousSelection(order, selected);
+  const groupable = useMemo(
+    () => contiguousSelection(order, selected),
+    [order, selected]
+  );
   const groupSelection = () => {
     if (!mine || !groupable) return;
     const ids = groupable;
@@ -335,15 +347,21 @@ export default function Editor() {
     if (typeof id !== "string" || !id.startsWith(GROUP_PREFIX)) return id;
     const g = groups.find((x) => x.id === id.slice(GROUP_PREFIX.length));
     if (!g) return null;
-    const inOrder = new Set(order);
     // Sorted by list position rather than taken as stored: a group hand-edited
-    // in Firestore can have `segs` out of sequence.
+    // in Firestore can have `segs` out of sequence. `posOf` rather than
+    // `order.indexOf`, because this comparator runs once per pair compared.
     const segs = g.segs
-      .filter((sid) => inOrder.has(sid))
-      .sort((a, b) => order.indexOf(a) - order.indexOf(b));
+      .filter((sid) => posOf.has(sid))
+      .sort((a, b) => posOf.get(a) - posOf.get(b));
     if (!segs.length) return null; // nothing left to drop it next to
-    const fromIdx = Math.min(...moving.map((sid) => order.indexOf(sid)));
-    return fromIdx < order.indexOf(segs[segs.length - 1])
+    // A loop, not `Math.min(...moving.map(...))`: spreading a group into a call
+    // passes one argument per member, which overflows on a large one.
+    let fromIdx = Infinity;
+    for (const sid of moving) {
+      const p = posOf.get(sid);
+      if (p !== undefined && p < fromIdx) fromIdx = p;
+    }
+    return fromIdx < posOf.get(segs[segs.length - 1])
       ? segs[segs.length - 1]
       : segs[0];
   };
@@ -394,7 +412,12 @@ export default function Editor() {
   const pages = Math.max(1, Math.ceil(order.length / pageSize));
   const cur = Math.min(page, pages - 1);
   const start = cur * pageSize;
-  const pageIds = order.slice(start, start + pageSize);
+  // Memoised to keep the array's identity: `headerAt` is keyed on it and
+  // `SortableContext` is handed it directly.
+  const pageIds = useMemo(
+    () => order.slice(start, start + pageSize),
+    [order, start, pageSize]
+  );
 
   // ---- groups, as rendered on this page ----
   const groupOf = useMemo(() => segmentGroupMap(groups), [groups]);
@@ -558,8 +581,10 @@ export default function Editor() {
   // follow the playhead: switch page + scroll the active row into view
   useEffect(() => {
     if (!preview.playing || preview.activeId == null) return;
-    const idx = order.indexOf(preview.activeId);
-    if (idx >= 0 && Math.floor(idx / PAGE_SIZE) !== cur) setPage(Math.floor(idx / PAGE_SIZE));
+    // Runs on every playhead tick, so look the row up rather than scan for it.
+    const idx = posOf.get(preview.activeId);
+    if (idx === undefined) return; // not a live row — nothing to follow
+    if (Math.floor(idx / PAGE_SIZE) !== cur) setPage(Math.floor(idx / PAGE_SIZE));
     document.getElementById(`seg-${idx + 1}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [preview.activeId, preview.playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
